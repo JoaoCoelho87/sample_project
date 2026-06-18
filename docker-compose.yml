@@ -1,0 +1,131 @@
+services:
+  postgres:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: etl_user
+      POSTGRES_PASSWORD: etl_password
+      POSTGRES_DB: postgres
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements"]
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./config/init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U etl_user"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  airflow-postgres:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+    ports:
+      - "5433:5432"
+    volumes:
+      - airflow_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U airflow"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  adminer:
+    image: adminer:latest
+    ports:
+      - "8081:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  metabase:
+    image: metabase/metabase:latest
+    environment:
+      MB_DB_FILE: /metabase-data/metabase.db
+    ports:
+      - "3000:3000"
+    volumes:
+      - metabase_data:/metabase-data
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  airflow-webserver:
+    build: .
+    user: "${AIRFLOW_UID:-1000}:0"
+    environment:
+      AIRFLOW_HOME: /airflow
+      AIRFLOW_CONFIG: /tmp/airflow.cfg
+      AIRFLOW__CORE__DAGS_FOLDER: /airflow/dags
+      AIRFLOW__CORE__LOAD_EXAMPLES: 'False'
+      AIRFLOW__CORE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-postgres:5432/airflow
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-postgres:5432/airflow
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__DEFAULT_TIMEZONE: 'UTC'
+      AIRFLOW__WEBSERVER__SECRET_KEY: "${AIRFLOW_SECRET_KEY:-b2b-etl-local-airflow-secret-key}"
+      AIRFLOW__LOGGING__BASE_LOG_FOLDER: /tmp/airflow/logs
+      AIRFLOW__SCHEDULER__CHILD_PROCESS_LOG_DIRECTORY: /tmp/airflow/logs/scheduler
+      AIRFLOW__WEBSERVER__WEB_SERVER_PID: /tmp/airflow-webserver.pid
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: etl_user
+      DB_PASSWORD: etl_password
+      DB_SOURCE: b2b_source
+      DB_WAREHOUSE: b2b_warehouse
+      PYTHONPATH: /app:/app/src
+      PYTHONDONTWRITEBYTECODE: 1
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./airflow:/airflow
+      - ./src:/app/src
+      - ./config:/app/config
+      - ./data:/app/data
+    depends_on:
+      airflow-postgres:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    command: bash -c "airflow db migrate && airflow users create --username admin --password admin --firstname Admin --lastname User --role Admin --email admin@example.com 2>/dev/null || true && airflow webserver"
+
+  airflow-scheduler:
+    build: .
+    user: "${AIRFLOW_UID:-1000}:0"
+    environment:
+      AIRFLOW_HOME: /airflow
+      AIRFLOW_CONFIG: /tmp/airflow.cfg
+      AIRFLOW__CORE__DAGS_FOLDER: /airflow/dags
+      AIRFLOW__CORE__LOAD_EXAMPLES: 'False'
+      AIRFLOW__CORE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-postgres:5432/airflow
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-postgres:5432/airflow
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__DEFAULT_TIMEZONE: 'UTC'
+      AIRFLOW__WEBSERVER__SECRET_KEY: "${AIRFLOW_SECRET_KEY:-b2b-etl-local-airflow-secret-key}"
+      AIRFLOW__LOGGING__BASE_LOG_FOLDER: /tmp/airflow/logs
+      AIRFLOW__SCHEDULER__CHILD_PROCESS_LOG_DIRECTORY: /tmp/airflow/logs/scheduler
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: etl_user
+      DB_PASSWORD: etl_password
+      DB_SOURCE: b2b_source
+      DB_WAREHOUSE: b2b_warehouse
+      PYTHONPATH: /app:/app/src
+      PYTHONDONTWRITEBYTECODE: 1
+    volumes:
+      - ./airflow:/airflow
+      - ./src:/app/src
+      - ./config:/app/config
+      - ./data:/app/data
+    depends_on:
+      airflow-postgres:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    command: airflow scheduler
+
+volumes:
+  postgres_data:
+  airflow_postgres_data:
+  metabase_data:
